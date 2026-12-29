@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 # SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -20,12 +22,24 @@
 # flake8: noqa
 
 import argparse
+import os
 import sys
+import traceback
 
 from isaaclab.app import AppLauncher
 
 # local imports
 import cli_args  # isort: skip
+
+
+def _report_failure_and_exit() -> None:
+    """Report the active exception and exit before Kit can mask the status."""
+    try:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+    finally:
+        os._exit(1)
 
 
 # add argparse arguments
@@ -47,9 +61,6 @@ parser.add_argument("--num_envs", type=int, default=None, help="Number of enviro
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
-parser.add_argument(
-    "--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes."
-)
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -68,17 +79,18 @@ if args_cli.video:
 sys.argv = [sys.argv[0]] + hydra_args
 
 # launch omniverse app
-app_launcher = AppLauncher(args_cli)
-simulation_app = app_launcher.app
+try:
+    app_launcher = AppLauncher(args_cli)
+    simulation_app = app_launcher.app
+except BaseException:
+    _report_failure_and_exit()
 
 """Rest everything follows."""
 
 import gymnasium as gym
-import os
 import torch
 from datetime import datetime
-
-from rsl_rl.runners import OnPolicyRunner
+from pathlib import Path
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -93,6 +105,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import agile.isaaclab_extras.monkey_patches
+from agile.isaaclab_extras.record_video import EfficientRecordVideo
 
 # PLACEHOLDER: Extension template (do not remove this comment)
 import agile.rl_env.tasks  # noqa: F401
@@ -100,6 +113,8 @@ import agile.rl_env.tasks  # noqa: F401
 from agile.rl_env.rsl_rl import (  # isort: skip
     RslRlOnPolicyRunnerCfg,
     RslRlVecEnvWrapper,
+    make_rsl_rl_load_cfg,
+    make_rsl_rl_runner,
 )
 
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -142,15 +157,6 @@ def main(
     env_cfg.seed = agent_cfg.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
 
-    # multi-gpu training configuration
-    if args_cli.distributed:
-        env_cfg.sim.device = f"cuda:{app_launcher.local_rank}"
-        agent_cfg.device = f"cuda:{app_launcher.local_rank}"
-        # set seed to have diversity in different threads
-        seed = agent_cfg.seed + app_launcher.global_rank
-        env_cfg.seed = seed
-        agent_cfg.seed = seed
-
     # specify directory for logging experiments
     log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
     log_root_path = os.path.abspath(log_root_path)
@@ -188,7 +194,7 @@ def main(
         }
         print("[INFO] Recording videos during training.")
         print_dict(video_kwargs, nesting=4)
-        env = gym.wrappers.RecordVideo(env, **video_kwargs)
+        env = EfficientRecordVideo(env, app_launcher=app_launcher, **video_kwargs)
 
     # Call pre_learn hook if the task provides one
     pre_learn_entry_point = gym.spec(args_cli.task).kwargs.get("pre_learn_entry_point")
@@ -204,19 +210,14 @@ def main(
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     # create runner from rsl-rl
-    runner = OnPolicyRunner(
-        env,
-        agent_cfg.to_dict(),
-        log_dir=log_dir,
-        device=agent_cfg.device,
-    )
+    runner = make_rsl_rl_runner(env, agent_cfg, log_dir=log_dir, device=agent_cfg.device)
     # write git state to logs
     runner.add_git_repo_to_log(__file__)
     # load the checkpoint
     if agent_cfg.resume:
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         # load previously trained model
-        runner.load(resume_path, load_optimizer=agent_cfg.load_optimizer)
+        runner.load(resume_path, load_cfg=make_rsl_rl_load_cfg(agent_cfg))
 
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
@@ -230,7 +231,12 @@ def main(
 
 
 if __name__ == "__main__":
-    # run the main function
-    main()
-    # close sim app
-    simulation_app.close()
+    try:
+        # run the main function
+        main()
+    except BaseException:
+        # Kit shutdown exits with status zero, so report and hard-exit before its
+        # finalizer can mask a training or startup failure.
+        _report_failure_and_exit()
+    else:
+        simulation_app.close()

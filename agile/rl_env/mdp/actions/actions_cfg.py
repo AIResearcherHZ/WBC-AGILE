@@ -19,7 +19,7 @@ from typing import Literal
 
 from isaaclab.envs import mdp
 from isaaclab.managers.action_manager import ActionTerm, ActionTermCfg  # noqa: F401
-from isaaclab.utils import configclass  # noqa: F401
+from isaaclab.utils.configclass import configclass  # noqa: F401
 
 # pyright: reportGeneralTypeIssues=false
 from agile.rl_env.mdp.actions.harness_action import HarnessAction
@@ -76,6 +76,9 @@ class RandomActionCfg(mdp.JointActionCfg):
     no_random_when_walking: bool = False
     """If True, no randomization will be applied when the robot is walking. Defaults to False."""
 
+    randomize: bool = True
+    """Whether to sample targets. If False, the term holds the articulation's default joint positions."""
+
     joint_pos_limits: dict[str, tuple[float, float]] | None = None
     """Dictionary mapping joint names to custom position limits (lower_limit, upper_limit).
     If provided, overrides the default joint limits from the robot asset. Defaults to None."""
@@ -85,7 +88,7 @@ class RandomActionCfg(mdp.JointActionCfg):
 class JointPositionGUIActionCfg(mdp.JointActionCfg):
     """Configuration for the joint position action term.
 
-    See :class:`JointPositionAction` for more details.
+    See :class:`JointPositionGUIAction` for more details.
     """
 
     # Register the GUI action so that the action manager instantiates our implementation.
@@ -99,9 +102,22 @@ class JointPositionGUIActionCfg(mdp.JointActionCfg):
     from the articulation asset.
     """
     max_stiffness: float = 200.0
-    """Maximum stiffness for the P-gain slider. Defaults to 200.0."""
+    """Default maximum stiffness for the P-gain slider. Defaults to 200.0.
+
+    A slider expands to the joint's configured gain when that gain exceeds this value.
+    """
     max_damping: float = 25.0
-    """Maximum damping for the D-gain slider. Defaults to 25.0."""
+    """Default maximum damping for the D-gain slider. Defaults to 25.0.
+
+    A slider expands to the joint's configured gain when that gain exceeds this value.
+    """
+
+    pose_transition_duration_s: float = 1.0
+    """Duration of GUI-triggered pose transitions, in seconds. Defaults to 1.0.
+
+    The duration is captured when Randomize or Reset to Default is pressed, so changing
+    it does not alter a transition already in progress.
+    """
 
     mirror_actions: bool = True
     """Whether to mirror the actions. Defaults to True."""
@@ -133,8 +149,8 @@ class HarnessActionCfg(ActionTermCfg):
     """The force limit of the harness. Defaults to 0.0."""
     torque_limit: float = 0.0
     """The torque limit of the harness. Defaults to 0.0."""
-    target_quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)  # w, x, y, z
-    """The target orientation of the harness in quaternion format. Defaults to (1.0, 0.0, 0.0, 0.0)."""
+    target_quat: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)  # (x, y, z, w)
+    """The target orientation of the harness as an (x, y, z, w) quaternion. Defaults to identity (0.0, 0.0, 0.0, 1.0)."""
     height_sensor: str = "height_measurement_sensor"
     """The name of the height sensor to use for the harness action. Defaults to "height measurement_sensor"."""
     target_height: float = 0.72
@@ -167,19 +183,6 @@ class LiftActionCfg(ActionTermCfg):
     E.g., 0.9 means the lift can apply up to 90% of the robot's weight. Defaults to None."""
     damping_torques: float = 0.0
     """The damping for angular velocity (D term). Applies torques opposing yaw rotation. Defaults to 0.0."""
-    stiffness_torques: float = 0.0
-    """Roll/pitch "righting" stiffness (P gain) that torques the lifted link toward upright
-    (its z-axis aligned with world up). 0.0 (default) disables righting, so the link is only
-    lifted in height and yaw-damped -- the original behavior. Set > 0 for legless/half-body
-    robots that cannot self-right and must be held upright by the harness."""
-    orientation_damping: float = 0.0
-    """Roll/pitch angular-velocity damping (D term) paired with :attr:`stiffness_torques`.
-    Only used when ``stiffness_torques > 0``. Defaults to 0.0."""
-    righting_link: str | None = None
-    """Link whose orientation the righting torque acts on. Defaults to None (= the lifted
-    link). For a legless robot, set this to the base/pelvis while ``link_to_lift`` stays at a
-    higher link (e.g. the torso): the body then hangs from the lift point so it cannot invert,
-    while the base is torqued upright. Only used when ``stiffness_torques > 0``."""
     torque_limit: float = 0.0
     """The maximum torque for angular damping. Defaults to 0.0."""
     height_sensor: str = "height_measurement_sensor"
